@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>SF Padel Métricas</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SF Padel Métricas">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1456A0">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* iOS safe-area padding utility */
+    .pt-safe { padding-top: env(safe-area-inset-top); }
+  </style>
+</head>
+<body class="bg-white text-gray-900">
+  <div id="boot" class="fixed inset-0 flex items-center justify-center bg-white z-50">
+    <div id="boot-msg" class="border-2 border-dashed border-blue-500 rounded-xl px-4 py-3 text-sm">
+      Cargando SF Padel Métricas…
+    </div>
+  </div>
+  <div id="root" class="min-h-screen"></div>
+
+  <!-- React from jsDelivr mirrors (no Babel) -->
+  <script crossorigin src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+
+  <script type="text/javascript">
+    (function(){
+      const h = React.createElement;
+
+      const defaultMatches = [
+        { round: 1, court: 1, a: ["Marco", "Victor"], b: ["Tony", "Manrique M"], scoreA: 13, scoreB: 11 },
+        { round: 1, court: 2, a: ["Daniel", "José V"], b: ["Johnny", "Sidney"], scoreA: 12, scoreB: 12 },
+        { round: 1, court: 3, a: ["Alvaro", "Eduardo"], b: ["Manrique L", "Macho"], scoreA: 14, scoreB: 10 }
+      ];
+
+      function computeRankings(matches) {
+        const stats = new Map();
+        function ensure(name){ if(!stats.has(name)) stats.set(name, { player:name, W:0, L:0, T:0, diff:0, pts:0 }); return stats.get(name); }
+        for (const m of matches) {
+          const outcomeA = m.scoreA === m.scoreB ? "T" : (m.scoreA > m.scoreB ? "W" : "L");
+          const outcomeB = m.scoreA === m.scoreB ? "T" : (m.scoreB > m.scoreA ? "W" : "L");
+          for (const p of m.a){ const s=ensure(p); s.pts+=m.scoreA; s.diff+=(m.scoreA-m.scoreB); s[outcomeA]++; }
+          for (const p of m.b){ const s=ensure(p); s.pts+=m.scoreB; s.diff+=(m.scoreB-m.scoreA); s[outcomeB]++; }
+        }
+        const arr = Array.from(stats.values());
+        arr.sort((x,y)=> (y.pts - x.pts) || (y.diff - x.diff) || (y.W - x.W) || x.player.localeCompare(y.player,"es"));
+        return arr.map((s,i)=>({ rank:i+1, ...s }));
+      }
+
+      function parseCsv(text){
+        const lines = String(text||"").trim().split(/\r?\n/);
+        if (!lines.length) return [];
+        const headers = lines[0].split(",").map(h=>h.trim().toLowerCase());
+        const idx = (n)=>headers.indexOf(n);
+        const needed = ["round","court","a1","a2","b1","b2","scorea","scoreb"];
+        for (const hname of needed){ if(idx(hname)===-1) throw new Error("CSV missing column: "+hname); }
+        const out=[];
+        for (let i=1;i<lines.length;i++){
+          const line = lines[i].trim(); if(!line) continue;
+          const cols = line.split(",").map(c=>c.trim());
+          const m = {
+            round: Number(cols[idx("round")]),
+            court: Number(cols[idx("court")]),
+            a: [cols[idx("a1")], cols[idx("a2")]],
+            b: [cols[idx("b1")], cols[idx("b2")]],
+            scoreA: Number(cols[idx("scorea")]),
+            scoreB: Number(cols[idx("scoreb")])
+          };
+          if ([m.round,m.court,m.scoreA,m.scoreB].some(n => Number.isNaN(n))) throw new Error("Invalid number on line "+(i+1));
+          out.push(m);
+        }
+        return out;
+      }
+
+      function cleanPastedUrl(raw){
+        if (!raw) return "";
+        let s = String(raw)
+          .replace(/[“”‘’]/g, '"')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) s = s.slice(1,-1).trim();
+        if (!/^https?:\/\//i.test(s) && /\w+\.\w+/.test(s)) s = "https://" + s;
+        return s;
+      }
+      function startsWithHttp(url){ return new RegExp('^https?:\\/\\/','i').test(url); }
+      function stripHttp(url){ return url.replace(new RegExp('^https?:\\/\\/','i'),''); }
+
+      function StatCard(props){
+        return h("div",{className:"rounded-2xl border p-4 shadow-sm"},
+          h("div",{className:"text-sm text-gray-500"}, props.label),
+          h("div",{className:"text-3xl font-semibold"}, String(props.value)),
+          props.sub ? h("div",{className:"text-xs text-gray-500 mt-1"}, props.sub) : null
+        );
+      }
+
+      function useWithAgainst(matches, playerA, playerB){
+        const [state, setState] = React.useState({withGames:[],againstGames:[],avgWith:0,avgAgainst:0, key:""});
+        React.useEffect(()=>{
+          if (!playerA || !playerB){
+            setState({withGames:[],againstGames:[],avgWith:0,avgAgainst:0, key:playerA+"|"+playerB});
+            return;
+          }
+          const withGames=[], againstGames=[];
+          for (const m of matches){
+            const aHasA = m.a.includes(playerA);
+            const bHasA = m.b.includes(playerA);
+            const aHasB = m.a.includes(playerB);
+            const bHasB = m.b.includes(playerB);
+            if ((aHasA && aHasB) || (bHasA && bHasB)){
+              const score = (aHasA && aHasB) ? m.scoreA : m.scoreB;
+              withGames.push({round:m.round, score});
+            }
+            if ((aHasA && bHasB) || (bHasA && aHasB)){
+              const score = (aHasA && bHasB) ? m.scoreA : m.scoreB;
+              againstGames.push({round:m.round, score});
+            }
+          }
+          const avg = arr => arr.length ? arr.reduce((s,g)=>s+g.score,0)/arr.length : 0;
+          setState({withGames, againstGames, avgWith:avg(withGames), avgAgainst:avg(againstGames), key:playerA+"|"+playerB});
+        }, [JSON.stringify(matches), playerA, playerB]);
+        return state;
+      }
+
+      function App(){
+        const [dataSets, setDataSets] = React.useState([{ name:"Demo", matches: defaultMatches }]);
+        const [viewMode, setViewMode] = React.useState("selected");
+        const [selectedIndex, setSelectedIndex] = React.useState(0);
+        const [playerA, setPlayerA] = React.useState("");
+        const [playerB, setPlayerB] = React.useState("");
+        const [csvText, setCsvText] = React.useState("");
+        const [newName, setNewName] = React.useState("");
+        const [linkUrl, setLinkUrl] = React.useState("");
+        const [busy, setBusy] = React.useState(false);
+        const [error, setError] = React.useState("");
+
+        const selectedMatches = (dataSets[selectedIndex] && dataSets[selectedIndex].matches) || [];
+        const cumulativeMatches = React.useMemo(()=> dataSets.flatMap(d=>d.matches), [dataSets]);
+        const activeMatches = viewMode === "cumulative" ? cumulativeMatches : selectedMatches;
+
+        const players = React.useMemo(()=> Array.from(new Set(activeMatches.flatMap(m=>m.a.concat(m.b)))).sort((a,b)=>a.localeCompare(b,"es")), [activeMatches]);
+        const rankings = React.useMemo(()=> computeRankings(activeMatches), [activeMatches]);
+        const stats = useWithAgainst(activeMatches, playerA, playerB);
+
+        function handleCsvFile(e){
+          const file = e.target.files && e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => setCsvText(String(reader.result || ""));
+          reader.readAsText(file);
+        }
+        function addDataSet(name, matches){
+          const dsName = (name && name.trim()) || ("Evento " + (dataSets.length+1));
+          setDataSets(prev=> prev.concat([{ name: dsName, matches }]));
+          setSelectedIndex(dataSets.length);
+          setViewMode("selected");
+        }
+        async function onAddFromCsv(){
+          try{
+            setBusy(true); setError("");
+            const matches = parseCsv(csvText);
+            addDataSet(newName, matches);
+            setCsvText(""); setNewName("");
+          }catch(err){ setError(err && err.message ? err.message : String(err)); }
+          finally{ setBusy(false); }
+        }
+        async function onAddFromLink(){
+          try{
+            setBusy(true); setError("");
+            const url = cleanPastedUrl(linkUrl);
+            if (!startsWithHttp(url)) throw new Error("La URL debe empezar con http(s):// — Revise espacios/comillas");
+            const safe = stripHttp(url);
+            const viaProxy = "https://r.jina.ai/http/" + safe;
+            const res = await fetch(viaProxy);
+            if (!res.ok) throw new Error("Error de red: " + res.status + " — Si bloquea CORS, use CSV.");
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, "text/html");
+            const nodes = Array.prototype.slice.call(doc.querySelectorAll("*"));
+            const matches = [];
+            let round = 0, court = 0;
+            function names(s){ return String(s||"").split(/[,&]/).map(x=>x.trim()).filter(Boolean); }
+            for (const el of nodes){
+              const t = (el.textContent || "").trim();
+              if (/^(round|ronda)\s*\d+/i.test(t)){ const m=t.match(/(\d+)/); if (m) round=Number(m[1]); court=0; }
+              if (/^(court|cancha)\s*\d+/i.test(t)){ const m=t.match(/(\d+)/); if (m) court=Number(m[1]); }
+              const score = t.match(/(\d+)\s*[–-]\s*(\d+)/);
+              if (score){
+                const prev = (el.previousElementSibling && el.previousElementSibling.textContent || "").trim();
+                const next = (el.nextElementSibling && el.nextElementSibling.textContent || "").trim();
+                const a = names(prev), b = names(next);
+                if (a.length !== 2 || b.length !== 2) continue;
+                matches.push({ round: round||0, court: court||0, a, b, scoreA: Number(score[1]), scoreB: Number(score[2]) });
+              }
+            }
+            if (!matches.length) throw new Error("No se pudo auto-parsear el HTML (estructura distinta). Use CSV.");
+            addDataSet(newName || url, matches);
+            setLinkUrl(""); setNewName("");
+          }catch(err){ setError(err && err.message ? err.message : "No se pudo importar el enlace"); }
+          finally{ setBusy(false); }
+        }
+        function clearAll(){
+          if (!confirm("¿Eliminar todos los datasets?")) return;
+          setDataSets([{ name:"Demo", matches: defaultMatches }]);
+          setSelectedIndex(0); setViewMode("selected");
+          setPlayerA(""); setPlayerB(""); setCsvText(""); setLinkUrl(""); setNewName(""); setError("");
+        }
+
+        // UI
+        return h("div",{className:"p-6 space-y-8 max-w-7xl mx-auto"},
+          // Header
+          h("header",{className:"flex items-center justify-between pt-safe"},
+            h("h1",{className:"text-2xl md:text-3xl font-bold"},"SF Padel Métricas"),
+            h("div",{className:"text-sm text-gray-500"},"CSV / Enlace Americano • Específico o Acumulado")
+          ),
+          // Import controls
+          h("section",{className:"grid gap-4 md:grid-cols-3"},
+            // CSV
+            h("div",{className:"rounded-2xl border p-4 space-y-3"},
+              h("div",{className:"font-semibold"},"Agregar por CSV"),
+              h("input",{type:"file",accept:".csv",onChange:handleCsvFile,className:"block w-full"}),
+              h("textarea",{className:"w-full rounded-xl border p-2 h-28",placeholder:"Pegue CSV aquí\nround,court,a1,a2,b1,b2,scorea,scoreb",value:csvText,onChange:e=>setCsvText(e.target.value)}),
+              h("input",{className:"w-full rounded-xl border p-2",placeholder:"Nombre del evento (opcional)",value:newName,onChange:e=>setNewName(e.target.value)}),
+              h("button",{disabled:!csvText||busy,onClick:onAddFromCsv,className:"rounded-xl border px-4 py-2 shadow-sm disabled:opacity-50"}, busy?"Procesando…":"Agregar CSV")
+            ),
+            // Link
+            h("div",{className:"rounded-2xl border p-4 space-y-3"},
+              h("div",{className:"font-semibold"},"Pegar enlace Americano"),
+              h("input",{className:"w-full rounded-xl border p-2",placeholder:"https://americano-padel.com/r/…",value:linkUrl,onChange:e=>setLinkUrl(e.target.value)}),
+              h("input",{className:"w-full rounded-xl border p-2",placeholder:"Nombre del evento (opcional)",value:newName,onChange:e=>setNewName(e.target.value)}),
+              h("button",{disabled:!linkUrl||busy,onClick:onAddFromLink,className:"rounded-xl border px-4 py-2 shadow-sm disabled:opacity-50"}, busy?"Importando…":"Agregar desde enlace"),
+              h("div",{className:"text-xs text-gray-500"},"Si ve el error del esquema, asegúrese que el enlace inicia con https:// y sin espacios ni comillas.")
+            ),
+            // Datasets
+            h("div",{className:"rounded-2xl border p-4 space-y-3"},
+              h("div",{className:"font-semibold"},"Datasets & Vista"),
+              h("label",{className:"block text-sm"},"Dataset seleccionado"),
+              h("select",{className:"w-full rounded-xl border p-2",value:String(selectedIndex),onChange:e=>setSelectedIndex(Number(e.target.value))},
+                dataSets.map((d,i)=> h("option",{key:i,value:String(i)}, (i+1)+". "+d.name))
+              ),
+              h("div",{className:"flex gap-3 items-center"},
+                h("label",{className:"flex items-center gap-2 text-sm"},
+                  h("input",{type:"radio",name:"view",value:"selected",checked:viewMode==="selected",onChange:()=>setViewMode("selected")})," Específico"
+                ),
+                h("label",{className:"flex items-center gap-2 text-sm"},
+                  h("input",{type:"radio",name:"view",value:"cumulative",checked:viewMode==="cumulative",onChange:()=>setViewMode("cumulative")})," Acumulado"
+                )
+              ),
+              h("button",{onClick:clearAll,className:"rounded-xl border px-4 py-2 shadow-sm"},"Limpiar todo"),
+              error ? h("div",{className:"text-xs text-red-600 whitespace-pre-wrap"}, String(error)) : null
+            )
+          ),
+          // Player selectors
+          h("section",{className:"grid gap-4 md:grid-cols-3 items-end"},
+            h("div",null,
+              h("label",{className:"block text-sm font-medium mb-1"},"Jugador A"),
+              h("select",{className:"w-full rounded-xl border p-2",value:playerA,onChange:e=>setPlayerA(e.target.value)},
+                h("option",{value:""},"— Seleccionar —"),
+                players.map(p=> h("option",{key:p,value:p}, p))
+              )
+            ),
+            h("div",null,
+              h("label",{className:"block text-sm font-medium mb-1"},"Comparar con / contra"),
+              h("select",{className:"w-full rounded-xl border p-2",value:playerB,onChange:e=>setPlayerB(e.target.value)},
+                h("option",{value:""},"— Seleccionar —"),
+                players.filter(p=>p!==playerA).map(p=> h("option",{key:p,value:p}, p))
+              )
+            ),
+            h("div",{className:"flex gap-3"},
+              h("button",{className:"rounded-xl border px-4 py-2 shadow-sm",onClick:()=>{setPlayerA(""); setPlayerB("");}},"Reiniciar")
+            )
+          ),
+          // Stats or hint
+          (playerA && playerB && stats) ? h("section",null,
+            h("div",{className:"grid gap-4 md:grid-cols-4"},
+              h(StatCard,{label:"Partidos juntos",value:stats.withGames.length}),
+              h(StatCard,{label:"Promedio juntos",value:stats.avgWith.toFixed(2),sub:"Promedio de puntos de su pareja"}),
+              h(StatCard,{label:"Partidos en contra",value:stats.againstGames.length}),
+              h(StatCard,{label:"Promedio vs",value:stats.avgAgainst.toFixed(2),sub:"Promedio puntos del Equipo A vs B"})
+            ),
+            h("div",{className:"grid md:grid-cols-2 gap-6 mt-4"},
+              h("div",{className:"rounded-2xl border p-4"},
+                h("div",{className:"font-semibold mb-2"},"Juntos"),
+                h("ul",{className:"text-sm space-y-1"},
+                  stats.withGames.length ? stats.withGames.map((g,idx)=> h("li",{key:idx,className:"flex justify-between"},
+                    h("span",null,"Ronda "+g.round),
+                    h("span",{className:"font-medium"}, g.score+" pts")
+                  )) : h("li",{className:"text-gray-500"},"No jugaron juntos")
+                )
+              ),
+              h("div",{className:"rounded-2xl border p-4"},
+                h("div",{className:"font-semibold mb-2"},"En contra"),
+                h("ul",{className:"text-sm space-y-1"},
+                  stats.againstGames.length ? stats.againstGames.map((g,idx)=> h("li",{key:idx,className:"flex justify-between"},
+                    h("span",null,"Ronda "+g.round),
+                    h("span",{className:"font-medium"}, g.score+" pts")
+                  )) : h("li",{className:"text-gray-500"},"No jugaron en contra")
+                )
+              )
+            )
+          ) : h("div",{className:"text-gray-500 text-sm"},"Selecciona dos jugadores para ver promedios."),
+          // Ranking
+          h("section",null,
+            h("div",{className:"flex items-center justify-between mb-2"},
+              h("h2",{className:"text-xl font-semibold"},"Ranking (" + (viewMode==="cumulative"?"Acumulado": (dataSets[selectedIndex] && dataSets[selectedIndex].name || "")) + ")"),
+              h("div",{className:"text-xs text-gray-500"},"Orden: Puntos ▶ Diff ▶ Victorias")
+            ),
+            h("div",{className:"overflow-x-auto rounded-2xl border"},
+              h("table",{className:"w-full text-sm"},
+                h("thead",null,
+                  h("tr",{className:"bg-gray-50 text-left"},
+                    ["Pos","Jugador","W","L","T","Diff","Pts"].map((th,i)=> h("th",{key:i,className:"p-2"}, th))
+                  )
+                ),
+                h("tbody",null,
+                  rankings.map(r=> h("tr",{key:r.player,className:"odd:bg-white even:bg-gray-50"},
+                    h("td",{className:"p-2"}, String(r.rank)),
+                    h("td",{className:"p-2 font-medium"}, r.player),
+                    h("td",{className:"p-2"}, String(r.W)),
+                    h("td",{className:"p-2"}, String(r.L)),
+                    h("td",{className:"p-2"}, String(r.T)),
+                    h("td",{className:"p-2"}, String(r.diff)),
+                    h("td",{className:"p-2"}, String(r.pts)),
+                  ))
+                )
+              )
+            )
+          ),
+          // Results table
+          h("section",null,
+            h("h2",{className:"text-xl font-semibold mb-3"},"Resultados ("+viewMode+")"),
+            h("div",{className:"overflow-x-auto rounded-2xl border"},
+              h("table",{className:"w-full text-sm"},
+                h("thead",null,
+                  h("tr",{className:"bg-gray-50 text-left"},
+                    ["Ronda","Cancha","Pareja A","Pareja B","Marcador"].map((th,i)=> h("th",{key:i,className:"p-2"}, th))
+                  )
+                ),
+                h("tbody",null,
+                  activeMatches.map((m,i)=> h("tr",{key:i,className:"odd:bg-white even:bg-gray-50"},
+                    h("td",{className:"p-2"}, String(m.round)),
+                    h("td",{className:"p-2"}, String(m.court)),
+                    h("td",{className:"p-2"}, m.a.join(" & ")),
+                    h("td",{className:"p-2"}, m.b.join(" & ")),
+                    h("td",{className:"p-2"}, m.scoreA+" – "+m.scoreB)
+                  ))
+                )
+              )
+            )
+          ),
+          // Footer
+          h("footer",{className:"text-xs text-gray-500 pt-2"},
+            "CSV esperado: ", h("code",null,"round,court,a1,a2,b1,b2,scorea,scoreb"),
+            ". Si el enlace no carga por CORS, use CSV."
+          )
+        );
+      }
+
+      function renderApp(){
+        try{
+          const root = ReactDOM.createRoot(document.getElementById("root"));
+          root.render(React.createElement(App));
+          const boot = document.getElementById("boot"); if (boot) boot.remove();
+        }catch(err){
+          console.error(err);
+          const msg = document.getElementById("boot-msg");
+          if (msg) msg.textContent = "Error al iniciar: " + (err && err.message ? err.message : String(err));
+        }
+      }
+
+      window.addEventListener("load", renderApp);
+    })();
+  </script>
+</body>
+</html>
